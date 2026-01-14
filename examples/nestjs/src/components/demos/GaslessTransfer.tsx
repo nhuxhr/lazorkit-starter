@@ -31,7 +31,8 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
-import { USDC_MINT_DEVNET, useSolanaConnection } from "@/hooks/use-solana";
+import { USDC_MINT_DEVNET } from "@/constants";
+import { useSolanaConnection } from "@/hooks/use-solana";
 import {
   Select,
   SelectContent,

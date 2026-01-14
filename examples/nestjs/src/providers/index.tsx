@@ -1,14 +1,7 @@
 "use client";
 
 import { LazorkitProvider } from "@lazorkit/wallet";
-
-const CONFIG = {
-  RPC_URL: "https://api.devnet.solana.com",
-  PORTAL_URL: "https://portal.lazor.sh",
-  PAYMASTER: {
-    paymasterUrl: "https://kora.devnet.lazorkit.com",
-  },
-} as const;
+import { CONFIG } from "@/constants";
 
 export default function AppProvider({ children }: React.PropsWithChildren) {
   return (

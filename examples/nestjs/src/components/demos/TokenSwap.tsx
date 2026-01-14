@@ -15,7 +15,6 @@ import {
   type WhirlpoolAccountFetcherInterface,
   WhirlpoolContext,
 } from "@orca-so/whirlpools-sdk";
-import { PublicKey } from "@solana/web3.js";
 import { Decimal } from "decimal.js";
 import { ArrowDown, Loader2, Settings } from "lucide-react";
 import Image from "next/image";
@@ -32,18 +31,13 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  DEV_USDC_MINT,
+  DEVNET_WHIRLPOOLS_CONFIG,
+  SOL_MINT,
+  TICK_SPACING,
+} from "@/constants";
 import { useSolanaConnection } from "@/hooks/use-solana";
-
-// Devnet Configuration
-// Devnet Program ID is usually standard, but Config varies.
-const DEVNET_WHIRLPOOLS_CONFIG = new PublicKey(
-  "FcrweFY1G9HJAHG5inkGB6pKg1HZ6x9UC2WioAfWrGkR",
-);
-const SOL_MINT = new PublicKey("So11111111111111111111111111111111111111112");
-const DEV_USDC_MINT = new PublicKey(
-  "BRjpCHtyQLNCo8gqRUr8jtdAj5AjPYQaoqbvcZiHok1k",
-); // Orca Devnet USDC
-const TICK_SPACING = 64; // Standard for stable/blue-chip on Devnet
 
 export function TokenSwap() {
   const { isConnected, smartWalletPubkey, signAndSendTransaction } =
