@@ -1,24 +1,15 @@
 "use client";
 
-import { AnchorProvider, BN } from "@coral-xyz/anchor";
 import { useWallet } from "@lazorkit/wallet";
-import { Percentage } from "@orca-so/common-sdk";
 import {
-  buildWhirlpoolClient,
-  IGNORE_CACHE,
-  ORCA_WHIRLPOOL_PROGRAM_ID,
-  PDAUtil,
-  PriceMath,
-  type SwapQuote,
-  swapQuoteByInputToken,
-  type Whirlpool,
-  type WhirlpoolAccountFetcherInterface,
-  WhirlpoolContext,
-} from "@orca-so/whirlpools-sdk";
+  AddressLookupTableAccount,
+  PublicKey,
+  TransactionInstruction,
+} from "@solana/web3.js";
 import { Decimal } from "decimal.js";
 import { ArrowDown, Loader2, Settings } from "lucide-react";
 import Image from "next/image";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -30,14 +21,27 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
-  DEV_USDC_MINT,
-  DEVNET_WHIRLPOOLS_CONFIG,
+  COMPUTE_BUDGET_PROGRAM_ID,
+  JUPITER_API_KEY,
+  JUPITER_API_URL,
   SOL_MINT,
-  TICK_SPACING,
+  USDC_MINT,
 } from "@/constants";
 import { useSolanaConnection } from "@/hooks/use-solana";
+
+// Helper function defined outside component to avoid dependency issues
+const deserializeInstruction = (instruction: any) => {
+  return new TransactionInstruction({
+    programId: new PublicKey(instruction.programId),
+    keys: instruction.accounts.map((key: any) => ({
+      pubkey: new PublicKey(key.pubkey),
+      isSigner: key.isSigner,
+      isWritable: key.isWritable,
+    })),
+    data: Buffer.from(instruction.data, "base64"),
+  });
+};
 
 export function TokenSwap() {
   const { isConnected, smartWalletPubkey, signAndSendTransaction } =
@@ -45,82 +49,150 @@ export function TokenSwap() {
   const connection = useSolanaConnection();
 
   const [isLoading, setIsLoading] = useState(false);
-  const [isInitializing, setIsInitializing] = useState(false);
-  const initializationRef = useRef<string>("");
-
+  const [isQuoting, setIsQuoting] = useState(false);
   const [solAmount, setSolAmount] = useState("");
   const [usdcAmount, setUsdcAmount] = useState("");
   const [isHovered, setIsHovered] = useState(false);
-
-  const [whirlpool, setWhirlpool] = useState<Whirlpool | null>(null);
-  const [quote, setQuote] = useState<SwapQuote | null>(null);
+  const [quoteResponse, setQuoteResponse] = useState<any>(null);
   const [exchangeRate, setExchangeRate] = useState<number | null>(null);
-  const [fetcher, setFetcher] =
-    useState<WhirlpoolAccountFetcherInterface | null>(null);
 
-  const handleSolChange = useCallback(
-    async (val: string) => {
-      setSolAmount(val);
-      setQuote(null);
+  const handleSolChange = useCallback((val: string) => {
+    setSolAmount(val);
+    setQuoteResponse(null);
+    setUsdcAmount("");
+    setExchangeRate(null);
+  }, []);
 
-      if (!val || Number.isNaN(parseFloat(val)) || !fetcher || !whirlpool) {
-        setUsdcAmount("");
-        return;
+  const handleGetQuote = useCallback(async () => {
+    if (!solAmount || Number.isNaN(parseFloat(solAmount))) return;
+
+    setIsQuoting(true);
+    setQuoteResponse(null);
+    try {
+      const inputAmount = Math.floor(parseFloat(solAmount) * 10 ** 9); // Lamports
+      const response = await fetch(
+        `${JUPITER_API_URL}/swap/v1/quote?inputMint=${SOL_MINT.toBase58()}&outputMint=${USDC_MINT.toBase58()}&amount=${inputAmount}&slippageBps=50`,
+        {
+          headers: {
+            "x-api-key": JUPITER_API_KEY,
+          },
+        },
+      );
+      const quote = await response.json();
+
+      if (quote.error) {
+        throw new Error(quote.error);
       }
 
-      try {
-        const inputAmount = new Decimal(val).mul(new Decimal(10).pow(9)); // Lamports
+      setQuoteResponse(quote);
 
-        // Fetch Quote
-        const quote = await swapQuoteByInputToken(
-          whirlpool,
-          SOL_MINT, // Input Token Mint
-          new BN(inputAmount.toString()),
-          Percentage.fromFraction(1, 100), // 1% Slippage
-          ORCA_WHIRLPOOL_PROGRAM_ID,
-          fetcher,
-        );
-        setQuote(quote);
+      // Update Estimated Output
+      const outputUi = new Decimal(quote.outAmount).div(new Decimal(10).pow(6));
+      setUsdcAmount(outputUi.toFixed(6));
 
-        // Update Estimated Output
-        const outputUi = new Decimal(quote.estimatedAmountOut.toString()).div(
-          new Decimal(10).pow(6),
+      // Calculate implicit rate
+      if (inputAmount > 0) {
+        setExchangeRate(
+          parseFloat(outputUi.toString()) / parseFloat(solAmount),
         );
-        setUsdcAmount(outputUi.toFixed(6));
-      } catch (e) {
-        console.error("Quote error:", e);
-        // Fallback calculation using price if quote failed
-        if (exchangeRate) {
-          setUsdcAmount((parseFloat(val) * exchangeRate).toFixed(6));
-        }
       }
+    } catch (e: any) {
+      console.error("Quote error:", e);
+      toast.error("Failed to fetch quote", {
+        description: e.message,
+      });
+    } finally {
+      setIsQuoting(false);
+    }
+  }, [solAmount]);
+
+  const decodeAddressLookupTable = useCallback(
+    async (address: string) => {
+      // In a real app we might cache this or fetch aggressively
+      const accountInfo = await connection.getAccountInfo(
+        new PublicKey(address),
+      );
+      if (!accountInfo) return null;
+
+      return new AddressLookupTableAccount({
+        key: new PublicKey(address),
+        state: AddressLookupTableAccount.deserialize(accountInfo.data),
+      });
     },
-    [fetcher, whirlpool, exchangeRate],
+    [connection],
   );
 
   const handleSwap = useCallback(async () => {
-    if (!solAmount || !quote || !whirlpool || !smartWalletPubkey) return;
+    if (!solAmount || !quoteResponse || !smartWalletPubkey) return;
     setIsLoading(true);
     try {
-      // Construct Transaction using Quote
-      const tx = await whirlpool.swap(quote);
-      const compressIx = tx.compressIx(false);
-      const instructions = compressIx.instructions;
-      // const signers = compressIx.signers;
+      // Get Swap Instructions
+      const instructionsResponse = await fetch(
+        `${JUPITER_API_URL}/swap/v1/swap-instructions`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-api-key": JUPITER_API_KEY,
+          },
+          body: JSON.stringify({
+            quoteResponse,
+            userPublicKey: smartWalletPubkey.toBase58(),
+            wrapAndUnwrapSol: true,
+            asLegacyTransaction: false, // Ensure we get Versioned Transaction instructions if possible, mostly relevant for ALTs
+          }),
+        },
+      );
+
+      const instructionsResult = await instructionsResponse.json();
+
+      if (instructionsResult.error) {
+        throw new Error(instructionsResult.error);
+      }
+
+      const {
+        setupInstructions,
+        swapInstruction,
+        cleanupInstruction,
+        addressLookupTableAddresses,
+      } = instructionsResult;
+
+      // Deserialize Instructions
+      const instructions: TransactionInstruction[] = [
+        ...setupInstructions.map(deserializeInstruction),
+        deserializeInstruction(swapInstruction),
+        ...(cleanupInstruction
+          ? [deserializeInstruction(cleanupInstruction)]
+          : []),
+      ];
+
+      // Filter Compute Budget Instructions for Kora Compatibility
+      const filteredInstructions = instructions.filter(
+        (ix: TransactionInstruction) =>
+          !ix.programId.equals(new PublicKey(COMPUTE_BUDGET_PROGRAM_ID)),
+      );
+
+      // Fetch Address Lookup Tables
+      const addressLookupTableAccounts = [];
+      for (const address of addressLookupTableAddresses) {
+        const alt = await decodeAddressLookupTable(address);
+        if (alt) addressLookupTableAccounts.push(alt);
+      }
 
       const signature = await signAndSendTransaction({
-        instructions,
+        instructions: filteredInstructions,
         transactionOptions: {
+          addressLookupTableAccounts: addressLookupTableAccounts,
           clusterSimulation: "devnet",
         },
-      }); // TODO: partial signers support
+      });
 
       toast.success("Swap Executed!", {
         description: (
           <div className="flex flex-col gap-1">
             <span>Swapped {solAmount} SOL for USDC.</span>
             <a
-              href={`https://explorer.solana.com/tx/${signature}?cluster=devnet`}
+              href={`https://explorer.solana.com/tx/${signature}?cluster=custom&customUrl=https%3A%2F%2Fapi.devnet.solana.com`}
               target="_blank"
               rel="noreferrer"
               className="text-xs text-blue-500 underline"
@@ -133,7 +205,7 @@ export function TokenSwap() {
 
       setSolAmount("");
       setUsdcAmount("");
-      setQuote(null);
+      setQuoteResponse(null);
     } catch (err: any) {
       console.error("Swap Error:", err);
       toast.error("Swap Failed", {
@@ -142,77 +214,28 @@ export function TokenSwap() {
     } finally {
       setIsLoading(false);
     }
-  }, [whirlpool, quote, smartWalletPubkey, solAmount, signAndSendTransaction]);
+  }, [
+    quoteResponse,
+    smartWalletPubkey,
+    solAmount,
+    signAndSendTransaction,
+    decodeAddressLookupTable,
+  ]);
 
-  // Initialize Whirlpool Client and Load Pool
-  useEffect(() => {
-    async function init() {
-      if (!smartWalletPubkey) return;
-
-      const currentKey = smartWalletPubkey.toBase58();
-      if (initializationRef.current === currentKey) return;
-      initializationRef.current = currentKey;
-
-      setIsInitializing(true);
-      try {
-        // 1. Setup Context & Client
-        const providerWallet = {
-          publicKey: smartWalletPubkey,
-          signTransaction: async (tx: any) => tx,
-          signAllTransactions: async (txs: any[]) => txs,
-        } as const;
-
-        const provider = new AnchorProvider(connection, providerWallet, {});
-        const ctx = WhirlpoolContext.withProvider(
-          provider,
-          undefined,
-          undefined,
-          {
-            accountResolverOptions: {
-              allowPDAOwnerAddress: true,
-              createWrappedSolAccountMethod: "keypair",
-            },
-          },
-        );
-        const client = buildWhirlpoolClient(ctx);
-        setFetcher(ctx.fetcher);
-
-        // 2. Derive Pool Address
-        const pda = PDAUtil.getWhirlpool(
-          ORCA_WHIRLPOOL_PROGRAM_ID,
-          DEVNET_WHIRLPOOLS_CONFIG,
-          SOL_MINT,
-          DEV_USDC_MINT,
-          TICK_SPACING,
-        );
-        console.log("Pool Address:", pda.publicKey.toBase58());
-
-        // 3. Fetch Pool
-        const pool = await client.getPool(pda.publicKey, IGNORE_CACHE);
-        setWhirlpool(pool);
-
-        // 4. Calculate Initial Price
-        const price = PriceMath.sqrtPriceX64ToPrice(
-          pool.getData().sqrtPrice,
-          9, // SOL decimals
-          6, // USDC decimals
-        );
-        setExchangeRate(price.toNumber());
-      } catch (e) {
-        console.error("Failed to init Whirlpool:", e);
-        // Fallback or silent error - relying on UI empty states
-      } finally {
-        setIsInitializing(false);
-      }
+  const onMainButtonClick = () => {
+    if (!quoteResponse) {
+      handleGetQuote();
+    } else {
+      handleSwap();
     }
-
-    init();
-  }, [connection, smartWalletPubkey]);
+  };
 
   return (
     <Card className="w-full border-zinc-200/50 dark:border-zinc-800/50 shadow-xl">
       <CardHeader className="flex flex-row items-center justify-between pb-2">
-        <CardTitle>Swap (Orca Whirlpools)</CardTitle>
+        <CardTitle className="flex items-center gap-2">
+          Swap (Jupiter)
+        </CardTitle>
         <Button
           variant="ghost"
           size="icon"
@@ -295,28 +318,26 @@ export function TokenSwap() {
               <span>Price</span>
               <span>1 SOL ≈ {exchangeRate.toFixed(2)} USDC</span>
             </>
-          ) : (
-            isInitializing && <Skeleton className="h-3 w-32 ml-auto" />
-          )}
+          ) : null}
         </div>
       </CardContent>
 
       <CardFooter>
         <Button
           className="w-full h-12 text-lg font-semibold"
-          onClick={handleSwap}
-          disabled={!isConnected || isLoading || isInitializing || !quote}
+          onClick={onMainButtonClick}
+          disabled={!isConnected || isLoading || isQuoting || !solAmount}
         >
           {isLoading && <Loader2 className="mr-2 h-5 w-5 animate-spin" />}
-          {isInitializing
-            ? "Loading Pool..."
-            : isLoading
-              ? "Swapping..."
-              : !quote && solAmount
-                ? "Fetching Quote..."
-                : solAmount
-                  ? `Swap SOL for USDC`
-                  : "Enter Amount"}
+          {isQuoting && <Loader2 className="mr-2 h-5 w-5 animate-spin" />}
+
+          {isLoading
+            ? "Swapping..."
+            : isQuoting
+              ? "Fetching Quote..."
+              : !quoteResponse
+                ? "Get Quote"
+                : "Swap SOL for USDC"}
         </Button>
       </CardFooter>
     </Card>
